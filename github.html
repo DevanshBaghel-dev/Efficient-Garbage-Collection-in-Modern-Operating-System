@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>GC Explorer — Efficient Garbage Collection Simulator</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--muted:#99a3b3;--accent:#60a5fa;--good:#34d399;--bad:#fb7185}
+    *{box-sizing:border-box;font-family:Inter,ui-sans-serif,system-ui,Segoe UI,Roboto,'Helvetica Neue',Arial}
+    body{margin:0;background:linear-gradient(180deg,#071026 0%, #071428 100%);color:#e6eef6}
+    header{display:flex;align-items:center;gap:16px;padding:18px 24px;border-bottom:1px solid rgba(255,255,255,0.03)}
+    header h1{font-size:18px;margin:0}
+    .container{display:grid;grid-template-columns:320px 1fr;gap:18px;padding:18px}
+    .panel{background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(255,255,255,0.01));border-radius:12px;padding:14px;border:1px solid rgba(255,255,255,0.03)}
+    .sidebar{height:calc(100vh - 120px);overflow:auto}
+    label{display:block;font-size:13px;color:var(--muted);margin:10px 0 6px}
+    select,input[type=number]{width:100%;padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:transparent;color:inherit}
+    button{cursor:pointer;padding:8px 12px;border-radius:8px;border:none;background:var(--accent);color:#06283d;font-weight:600}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+    .heap-area{padding:18px;height:calc(100vh - 120px);overflow:auto}
+    .heap-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:12px}
+    .object{padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.03);background:linear-gradient(180deg,rgba(255,255,255,0.01),rgba(255,255,255,0.02));min-height:64px;position:relative}
+    .obj-id{font-weight:700;font-size:13px}
+    .obj-size{font-size:12px;color:var(--muted)}
+    .obj-refs{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap}
+    .ref-badge{background:rgba(255,255,255,0.03);padding:4px 6px;border-radius:6px;font-size:12px}
+    .status{position:absolute;right:8px;top:8px;padding:4px 8px;border-radius:6px;font-weight:700}
+    .marked{background:rgba(96,165,250,0.12);color:var(--accent);border:1px solid rgba(96,165,250,0.12)}
+    .alive{background:rgba(52,211,153,0.12);color:var(--good);border:1px solid rgba(52,211,153,0.12)}
+    .garbage{background:rgba(251,113,133,0.08);color:var(--bad);border:1px solid rgba(251,113,133,0.08)}
+    footer{padding:12px 18px;color:var(--muted);font-size:13px}
+    .legend{display:flex;gap:8px;align-items:center;margin-top:8px}
+    .legend span{display:flex;gap:6px;align-items:center}
+    .legend .sw{width:14px;height:14px;border-radius:4px}
+    .stats{margin-top:12px;font-size:13px}
+    .algo-explain{margin-top:12px;font-size:13px;color:var(--muted);line-height:1.4}
+    .row{display:flex;gap:8px;align-items:center}
+    .roots{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+    .root-btn{padding:6px 8px;border-radius:8px;border:1px solid rgba(255,255,255,0.03);background:transparent}
+    .small{font-size:12px;padding:6px 8px}
+    .hr{height:1px;background:rgba(255,255,255,0.02);margin:10px 0;border-radius:2px}
+    .help{font-size:13px;color:var(--muted)}
+    @media (max-width:880px){.container{grid-template-columns:1fr;}.sidebar{height:auto}.heap-area{height:auto}}
+  </style>
+</head>
+<body>
+  <header>
+    <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='34' height='34' viewBox='0 0 24 24' fill='none'><rect width='24' height='24' rx='6' fill='%2360a5fa'/><path d='M8 12h8M8 16h8M8 8h8' stroke='white' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/></svg>" alt="logo" style="width:38px;height:38px;border-radius:9px;"/>
+    <h1>GC Explorer — Efficient Garbage Collection in Modern OS (Interactive)</h1>
+  </header>
+
+  <div class="container">
+    <aside class="panel sidebar">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong>Controls</strong>
+        <small class="help">A tiny learning sandbox</small>
+      </div>
+
+      <label for="algo">Choose algorithm</label>
+      <select id="algo">
+        <option value="mark">Mark-and-Sweep (Tracing)</option>
+        <option value="ref">Reference Counting</option>
+        <option value="gen">Generational (Minor + Major)</option>
+      </select>
+
+      <label for="obj-size">Create object size (units)</label>
+      <input id="obj-size" type="number" min="1" value="1" />
+
+      <div class="controls">
+        <button id="create">Create Object</button>
+        <button id="create-many" class="small">Create 5</button>
+        <button id="randomize" class="small">Random Graph</button>
+      </div>
+
+      <label>Root set (click to toggle)</label>
+      <div id="roots" class="roots"></div>
+
+      <div class="hr"></div>
+
+      <div class="row">
+        <button id="run-gc">Run GC</button>
+        <button id="step-gc" class="small">Step</button>
+        <button id="reset" class="small">Reset</button>
+      </div>
+
+      <div class="legend">
+        <span><span class="sw" style="background:rgba(96,165,250,0.18)"></span>Marked</span>
+        <span><span class="sw" style="background:rgba(52,211,153,0.16)"></span>Alive</span>
+        <span><span class="sw" style="background:rgba(251,113,133,0.12)"></span>Garbage</span>
+      </div>
+
+      <div class="stats">
+        <div>Total objects: <span id="stat-total">0</span></div>
+        <div>Live objects: <span id="stat-live">0</span></div>
+        <div>Garbage objects: <span id="stat-gc">0</span></div>
+        <div>Heap units used: <span id="stat-units">0</span></div>
+      </div>
+
+      <div class="hr"></div>
+      <strong>Algorithm notes</strong>
+      <div id="algo-explain" class="algo-explain"></div>
+
+      <div class="hr"></div>
+      <div class="help">Tips: Use the Root set to protect objects (like stack/global refs). Toggle algorithms to compare behaviours. The simulation is simplified for clarity.</div>
+    </aside>
+
+    <main class="panel heap-area">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+        <strong>Heap view</strong>
+        <div><small class="help">Click objects to add/remove refs. Click a ref badge to point it to another object.</small></div>
+      </div>
+
+      <div id="heap" class="heap-grid"></div>
+    </main>
+  </div>
+
+  <footer>
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <div>Created for learning — shows key GC strategies and visual traces.</div>
+      <div>Made with HTML/CSS/JS</div>
+    </div>
+  </footer>
+
+<script>
+// Basic simulation: objects are nodes {id, size, refs:[], refCount, gen, marked}
+let objects = [];
+let nextId = 1;
+let roots = new Set();
+let selectedObject = null;
+let stepping = false;
+
+const heapEl = document.getElementById('heap');
+const rootsEl = document.getElementById('roots');
+const algoExplain = document.getElementById('algo-explain');
+
+function updateStats(){
+  const total = objects.length;
+  const live = objects.filter(o => o.alive).length;
+  const garbage = total - live;
+  const units = objects.reduce((s,o)=>s + (o.alive? o.size:0),0);
+  document.getElementById('stat-total').textContent = total;
+  document.getElementById('stat-live').textContent = live;
+  document.getElementById('stat-gc').textContent = garbage;
+  document.getElementById('stat-units').textContent = units;
+}
+
+function render(){
+  heapEl.innerHTML = '';
+  rootsEl.innerHTML = '';
+  objects.forEach(obj => {
+    const div = document.createElement('div');
+    div.className = 'object';
+    if(obj.marked) div.classList.add('marked');
+    else if(obj.alive) div.classList.add('alive');
+    else div.classList.add('garbage');
+    div.dataset.id = obj.id;
+
+    div.innerHTML = `
+      <div class="obj-id">Obj-${obj.id}</div>
+      <div class="obj-size">size: ${obj.size} | gen:${obj.gen}</div>
+      <div class="obj-refs"></div>
+      <div class="status">${obj.refCount}r</div>
+    `;
+
+    const refsEl = div.querySelector('.obj-refs');
+    obj.refs.forEach((rid, idx)=>{
+      const span = document.createElement('span');
+      span.className = 'ref-badge';
+      span.textContent = rid ? `-> ${rid}` : '-> null';
+      span.dataset.from = obj.id;
+      span.dataset.idx = idx;
+      span.addEventListener('click', (e)=>{ e.stopPropagation(); editRef(obj.id, idx); });
+      refsEl.appendChild(span);
+    });
+
+    div.addEventListener('click', ()=>{
+      if(selectedObject === obj.id) selectedObject = null; else selectedObject = obj.id; render();
+    });
+
+    if(selectedObject === obj.id) div.style.outline = '2px solid rgba(96,165,250,0.2)';
+
+    heapEl.appendChild(div);
+  });
+
+  // roots
+  objects.forEach(obj=>{
+    const btn = document.createElement('button');
+    btn.className = 'root-btn';
+    btn.textContent = `Obj-${obj.id}`;
+    if(roots.has(obj.id)) btn.style.background='rgba(52,211,153,0.06)';
+    btn.addEventListener('click', ()=>{ if(roots.has(obj.id)) roots.delete(obj.id); else roots.add(obj.id); render(); });
+    rootsEl.appendChild(btn);
+  });
+  updateStats();
+}
+
+function makeObject(size=1){
+  const o = {id: nextId++, size: size, refs: [], refCount:0, gen:0, marked:false, alive:true};
+  // initialize with up to 2 null refs
+  o.refs = [null, null];
+  objects.push(o);
+  return o;
+}
+
+function reset(){
+  objects = []; nextId = 1; roots.clear(); selectedObject=null; stepping=false;
+  for(let i=0;i<3;i++) makeObject(1);
+  render();
+}
+
+function editRef(fromId, idx){
+  // choose a target or clear
+  const choices = ['null', ...objects.map(o=>`Obj-${o.id}`)];
+  const choice = prompt('Set reference to (type "null" or "Obj-<id>")', 'null');
+  if(choice === null) return;
+  const from = objects.find(o=>o.id===fromId);
+  if(!from) return;
+  if(choice.toLowerCase() === 'null'){ from.refs[idx] = null; recalcRefCounts(); render(); return; }
+  const m = choice.match(/Obj-(\d+)/i);
+  if(!m){ alert('Invalid. Use Obj-<id> or null'); return; }
+  const tid = Number(m[1]);
+  if(!objects.find(o=>o.id===tid)){ alert('No such object'); return; }
+  from.refs[idx] = tid;
+  recalcRefCounts(); render();
+}
+
+function recalcRefCounts(){
+  objects.forEach(o=>o.refCount=0);
+  objects.forEach(o=>o.refs.forEach(rid=>{ if(rid){ const t = objects.find(x=>x.id===rid); if(t) t.refCount++; }}));
+  // roots also increase refcounts conceptually
+  roots.forEach(rid=>{ const t=objects.find(x=>x.id===rid); if(t) t.refCount++; });
+}
+
+// Algorithms
+function explainAlgo(){
+  const sel = document.getElementById('algo').value;
+  if(sel==='mark') algoExplain.textContent = 'Mark-and-Sweep: Start from roots and mark reachable objects, then sweep unmarked objects as garbage. Good for cyclic structures and full-heap reclamation.';
+  if(sel==='ref') algoExplain.textContent = 'Reference Counting: Maintain a counter of references; when it reaches zero, reclaim immediately. Fast but cannot collect cycles without extra work.';
+  if(sel==='gen') algoExplain.textContent = 'Generational: Separate young and old generations. Collect the young generation frequently (fast) and the old generation less often. Optimizes for short-lived objects.';
+}
+
+function runGC(){
+  const sel = document.getElementById('algo').value;
+  if(sel==='mark') runMarkAndSweep();
+  else if(sel==='ref') runRefCountingGC();
+  else if(sel==='gen') runGenerationalGC();
+}
+
+// MARK-AND-SWEEP
+function runMarkAndSweep(){
+  // clear marks
+  objects.forEach(o=>{ o.marked=false; });
+  // mark
+  const stack = [];
+  roots.forEach(rid=>{ const r = objects.find(o=>o.id===rid); if(r) stack.push(r); });
+  while(stack.length){
+    const cur = stack.pop();
+    if(cur.marked) continue;
+    cur.marked = true;
+    cur.alive = true;
+    cur.refs.forEach(rid=>{ if(rid){ const t = objects.find(o=>o.id===rid); if(t && !t.marked) stack.push(t); }});
+  }
+  // sweep
+  objects.forEach(o=>{ if(!o.marked){ o.alive = false; } else { o.alive = true; } });
+  recalcRefCounts(); render();
+}
+
+// REFERENCE COUNTING
+function runRefCountingGC(){
+  // recompute counts
+  recalcRefCounts();
+  // any object with refCount==0 and not root => reclaim
+  const queue = objects.filter(o=> o.refCount===0 && !roots.has(o.id) && o.alive).slice();
+  while(queue.length){
+    const o = queue.shift();
+    o.alive = false;
+    // decrease counters of its targets
+    o.refs.forEach(rid=>{ if(rid){ const t = objects.find(x=>x.id===rid); if(t){ t.refCount--; if(t.refCount===0 && !roots.has(t.id) && t.alive) queue.push(t); } }});
+  }
+  render();
+}
+
+// GENERATIONAL (very simplified)
+function runGenerationalGC(){
+  // promote older objects occasionally
+  // collect only gen0 (young) by mark-and-sweep starting from roots that point into gen0
+  objects.forEach(o=> o.marked=false);
+  const stack = [];
+  // roots that reference gen0
+  roots.forEach(rid=>{ const r = objects.find(o=>o.id===rid); if(r) stack.push(r); });
+  while(stack.length){
+    const cur = stack.pop();
+    if(cur.marked) continue;
+    cur.marked = true;
+    cur.alive = true;
+    cur.refs.forEach(rid=>{ if(rid){ const t = objects.find(o=>o.id===rid); if(t && !t.marked){
+      // if child is young, continue mark; otherwise skip heavy traverse
+      if(t.gen===0) stack.push(t);
+    }}});
+  }
+  // reclaim unmarked young objects
+  objects.forEach(o=>{
+    if(o.gen===0 && !o.marked) o.alive=false; else o.alive=true;
+  });
+  // age surviving young objects
+  objects.forEach(o=>{ if(o.gen===0 && o.alive) o.gen = Math.min(2, o.gen+1); });
+  recalcRefCounts(); render();
+}
+
+// UI wiring
+document.getElementById('create').addEventListener('click', ()=>{
+  const s = Number(document.getElementById('obj-size').value) || 1;
+  makeObject(s); recalcRefCounts(); render();
+});
+
+document.getElementById('create-many').addEventListener('click', ()=>{ for(let i=0;i<5;i++) makeObject(Math.ceil(Math.random()*2)); recalcRefCounts(); render(); });
+
+document.getElementById('randomize').addEventListener('click', ()=>{
+  // create random graph from current objects
+  for(const o of objects){ o.refs = o.refs.map(()=>{
+    if(Math.random()<0.45) return null;
+    const target = objects[Math.floor(Math.random()*objects.length)]; return target ? target.id : null;
+  }); }
+  recalcRefCounts(); render();
+});
+
+document.getElementById('run-gc').addEventListener('click', ()=>{ runGC(); });
+
+document.getElementById('algo').addEventListener('change', ()=>{ explainAlgo(); });
+
+document.getElementById('reset').addEventListener('click', ()=>{ if(confirm('Reset the simulator?')) reset(); });
+
+// simple step mode: runs one pass of mark phase for mark-and-sweep
+let stepStack = [];
+document.getElementById('step-gc').addEventListener('click', ()=>{
+  const sel = document.getElementById('algo').value;
+  if(sel==='mark') stepMark();
+  else alert('Step mode currently only supports Mark-and-Sweep');
+});
+
+function stepMark(){
+  if(stepStack.length===0){ objects.forEach(o=>o.marked=false); stepStack = Array.from(roots).map(rid=> objects.find(o=>o.id===rid)).filter(Boolean); }
+  if(stepStack.length===0){ // finished marking and sweep
+    objects.forEach(o=>{ if(!o.marked) o.alive=false; else o.alive=true; });
+    stepStack = [];
+    recalcRefCounts(); render();
+    return;
+  }
+  const cur = stepStack.pop();
+  if(cur.marked){ render(); return; }
+  cur.marked = true;
+  cur.alive = true;
+  cur.refs.forEach(rid=>{ if(rid){ const t = objects.find(o=>o.id===rid); if(t && !t.marked) stepStack.push(t); }});
+  render();
+}
+
+// Initial setup
+reset(); explainAlgo();
+
+</script>
+  <!-- Added Creative Enhancements: animations, tooltips, dark/light toggle, object info panel -->
+  <script>
+    // Add theme toggle
+    const toggleBtn = document.createElement('button');
+    toggleBtn.textContent = 'Toggle Theme';
+    toggleBtn.style.position = 'fixed';
+    toggleBtn.style.right = '20px';
+    toggleBtn.style.bottom = '20px';
+    toggleBtn.style.padding = '10px 14px';
+    toggleBtn.style.borderRadius = '10px';
+    toggleBtn.style.border = 'none';
+    toggleBtn.style.background = '#60a5fa';
+    toggleBtn.style.color = '#06283d';
+    toggleBtn.style.cursor = 'pointer';
+    document.body.appendChild(toggleBtn);
+
+    let dark = true;
+    toggleBtn.onclick = () => {
+      dark = !dark;
+      document.body.style.background = dark
+        ? 'linear-gradient(180deg,#071026 0%, #071428 100%)'
+        : 'linear-gradient(180deg,#f3f4f6 0%, #e5e7eb 100%)';
+      document.body.style.color = dark ? '#e6eef6' : '#1f2937';
+    };
+
+    // Hover tooltip for objects
+    const tooltip = document.createElement('div');
+    tooltip.style.position = 'fixed';
+    tooltip.style.padding = '8px 10px';
+    tooltip.style.borderRadius = '6px';
+    tooltip.style.background = 'rgba(0,0,0,0.6)';
+    tooltip.style.color = 'white';
+    tooltip.style.fontSize = '12px';
+    tooltip.style.pointerEvents = 'none';
+    tooltip.style.display = 'none';
+    document.body.appendChild(tooltip);
+
+    document.addEventListener('mouseover', (e) => {
+      if (e.target.closest('.object')) {
+        const id = e.target.closest('.object').dataset.id;
+        const obj = objects.find(o => o.id == id);
+        tooltip.innerHTML = `Object ${obj.id}<br>Size: ${obj.size}<br>Gen: ${obj.gen}<br>Refs: ${obj.refs.join(', ')}`;
+        tooltip.style.display = 'block';
+      }
+    });
+    document.addEventListener('mousemove', (e) => {
+      tooltip.style.left = e.pageX + 15 + 'px';
+      tooltip.style.top = e.pageY + 15 + 'px';
+    });
+    document.addEventListener('mouseout', (e) => {
+      if (e.target.closest('.object')) tooltip.style.display = 'none';
+    });
+
+    // Smooth animations for object state changes
+    const observer = new MutationObserver(() => {
+      document.querySelectorAll('.object').forEach(obj => {
+        obj.style.transition = 'all 0.25s ease';
+      });
+    });
+    observer.observe(document.getElementById('heap'), { childList: true, subtree: true });
+
+  </script>
+</body>
+</html>
